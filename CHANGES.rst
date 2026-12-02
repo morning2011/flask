@@ -30,7 +30,13 @@ Unreleased
     of only lower case file extensions. :pr:`6012`
 -   Fix parsing IPv6 with port in ``run`` and the test client. :pr:`6096`
 -   Add ``app.query`` route decorator for the HTTP QUERY method.
-
+-   ``DispatchingJinjaLoader`` returns an ``uptodate`` check that re-runs
+    template dispatch through the application and blueprint (including
+    layered overlay) loaders. A template that is added, removed, or
+    replaced in a higher-priority layer is no longer shadowed by the
+    cached template when auto-reloading is enabled. The underlying
+    loaders' mtime comparison and template decoding errors keep their
+    existing behavior.
 
 Version 3.1.3
 -------------

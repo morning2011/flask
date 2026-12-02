@@ -17,6 +17,10 @@ if t.TYPE_CHECKING:  # pragma: no cover
     from .sansio.app import App
     from .sansio.scaffold import Scaffold
 
+#: The ``(source, filename, uptodate)`` triple returned by a Jinja loader's
+#: :meth:`~jinja2.BaseLoader.get_source`.
+SourceTuple = tuple[str, str | None, t.Callable[[], bool] | None]
+
 
 def _default_template_ctx_processor() -> dict[str, t.Any]:
     """Default template context processor.  Replaces the ``request`` and ``g``
@@ -49,30 +53,43 @@ class Environment(BaseEnvironment):
 class DispatchingJinjaLoader(BaseLoader):
     """A loader that looks for templates in the application and all
     the blueprint folders.
+
+    The returned ``uptodate`` callable does not only check the mtime of
+    the file that was resolved when the template was compiled. It also
+    re-runs the dispatch chain, so a layered (for example overlay)
+    loader that gains, loses, or replaces the winning template cannot
+    keep serving the previously cached template. The loader's own
+    mtime rule and any decoding error it raises are preserved.
+
+    .. versionchanged:: 3.2
+        The reload check re-resolves the template through the whole
+        dispatch chain. A template that moved to a higher-priority
+        layer, such as an overlay directory, is no longer shadowed by
+        the cached template after the application or its loaders are
+        reloaded.
     """
 
     def __init__(self, app: App) -> None:
         self.app = app
 
-    def get_source(
-        self, environment: BaseEnvironment, template: str
-    ) -> tuple[str, str | None, t.Callable[[], bool] | None]:
+    def get_source(self, environment: BaseEnvironment, template: str) -> SourceTuple:
         if self.app.config["EXPLAIN_TEMPLATE_LOADING"]:
             return self._get_source_explained(environment, template)
         return self._get_source_fast(environment, template)
 
     def _get_source_explained(
         self, environment: BaseEnvironment, template: str
-    ) -> tuple[str, str | None, t.Callable[[], bool] | None]:
+    ) -> SourceTuple:
         attempts = []
-        rv: tuple[str, str | None, t.Callable[[], bool] | None] | None
-        trv: None | (tuple[str, str | None, t.Callable[[], bool] | None]) = None
+        trv: SourceTuple | None = None
+        tr_loader: BaseLoader | None = None
 
         for srcobj, loader in self._iter_loaders(template):
             try:
                 rv = loader.get_source(environment, template)
                 if trv is None:
                     trv = rv
+                    tr_loader = loader
             except TemplateNotFound:
                 rv = None
             attempts.append((loader, srcobj, rv))
@@ -81,19 +98,77 @@ class DispatchingJinjaLoader(BaseLoader):
 
         explain_template_loading_attempts(self.app, template, attempts)
 
-        if trv is not None:
-            return trv
+        if trv is not None and tr_loader is not None:
+            return self._with_reload_check(environment, template, tr_loader, trv)
         raise TemplateNotFound(template)
 
     def _get_source_fast(
         self, environment: BaseEnvironment, template: str
-    ) -> tuple[str, str | None, t.Callable[[], bool] | None]:
+    ) -> SourceTuple:
         for _srcobj, loader in self._iter_loaders(template):
             try:
-                return loader.get_source(environment, template)
+                rv = loader.get_source(environment, template)
             except TemplateNotFound:
                 continue
+            return self._with_reload_check(environment, template, loader, rv)
         raise TemplateNotFound(template)
+
+    def _resolve_source(
+        self, environment: BaseEnvironment, template: str
+    ) -> tuple[BaseLoader, SourceTuple]:
+        """Resolve ``template`` with the same fast dispatch used by
+        :meth:`_get_source_fast`, returning the winning loader and its
+        source triple.
+
+        Unlike :meth:`get_source` this never enables loading
+        explanation, so the reload check does not log or recurse.
+        """
+        for _srcobj, loader in self._iter_loaders(template):
+            try:
+                rv = loader.get_source(environment, template)
+            except TemplateNotFound:
+                continue
+            return loader, rv
+        raise TemplateNotFound(template)
+
+    def _with_reload_check(
+        self,
+        environment: BaseEnvironment,
+        template: str,
+        loader: BaseLoader,
+        rv: SourceTuple,
+    ) -> SourceTuple:
+        """Return a source triple whose ``uptodate`` also validates the
+        dispatch resolution captured from ``loader``/``rv``.
+
+        The original ``uptodate`` (typically an mtime comparison) is
+        consulted first and keeps its exact semantics, including
+        ``OSError`` meaning the file disappeared. The dispatch is then
+        re-resolved; a different winning loader or filename means the
+        cached template belongs to a stale layer. Exceptions other than
+        :class:`TemplateNotFound` from a re-resolved loader (such as a
+        decoding error) propagate, matching a fresh load.
+        """
+        source, filename, uptodate = rv
+
+        def is_up_to_date() -> bool:
+            if uptodate is not None and not uptodate():
+                return False
+
+            try:
+                current_loader, current = self._resolve_source(environment, template)
+            except TemplateNotFound:
+                # The template is no longer provided by any layer; force
+                # a reload so the next load raises TemplateNotFound or
+                # resolves another layer.
+                return False
+
+            if current_loader is not loader or current[1] != filename:
+                return False
+
+            return True
+
+        return source, filename, is_up_to_date
 
     def _iter_loaders(self, template: str) -> t.Iterator[tuple[Scaffold, BaseLoader]]:
         loader = self.app.jinja_loader
