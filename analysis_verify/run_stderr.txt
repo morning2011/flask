@@ -1,0 +1,18 @@
+[2026-12-02 16:29:05,536] ERROR in app: Exception on /dispatch/boom [GET]
+Traceback (most recent call last):
+  File "/srv/fb2/morning2011/0050-flask-3-bd91d3f1/src/flask/app.py", line 1658, in wsgi_app
+    response = self.full_dispatch_request(ctx)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/fb2/morning2011/0050-flask-3-bd91d3f1/src/flask/app.py", line 1053, in full_dispatch_request
+    rv = self.handle_user_exception(ctx, e)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/fb2/morning2011/0050-flask-3-bd91d3f1/src/flask/app.py", line 1051, in full_dispatch_request
+    rv = self.dispatch_request(ctx)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/fb2/morning2011/0050-flask-3-bd91d3f1/src/flask/app.py", line 1021, in dispatch_request
+    return self.ensure_sync(self.view_functions[rule.endpoint])(**view_args)  # type: ignore[no-any-return]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/fb2/morning2011/0050-flask-3-bd91d3f1/analysis_verify/verify_stream_wsgi.py", line 168, in dispatch_boom
+    raise RuntimeError("dispatch-boom")
+RuntimeError: dispatch-boom
+127.0.0.1 - - [02/Dec/2026 16:29:05] "GET /sse HTTP/1.1" 200 -

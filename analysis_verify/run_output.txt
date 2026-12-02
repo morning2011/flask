@@ -1,0 +1,186 @@
+
+==============================================================================
+S1 主路径：/ctx/ok 正常迭代耗尽，服务器最后调用 close()
+==============================================================================
+  status='200 OK'  chunks=['chunk-0', 'chunk-1', 'chunk-2', 'chunk-3', 'chunk-4']
+  server_exc=None  close_exc=None
+  ctx after app() return=True  after close=False
+  event trace:
+      gen:enter
+      gen:yield-0
+      gen:yield-1
+      gen:yield-2
+      gen:yield-3
+      gen:yield-4
+      gen:loop-done
+      resource.close(ctx-ok)
+      gen:finally
+      teardown_request[exc=None]
+      teardown_appcontext[exc=None]
+      Response.call_on_close
+    [PASS] S1 状态码在迭代前已固定为 200
+           200 OK
+    [PASS] S1 五块全部送达
+    [PASS] S1 迭代与 close 均无异常
+           server=None close=None
+    [PASS] S1 生成器资源在 finally 中释放
+    [PASS] S1 app() 返回后 ctx 仍被嵌套 push 保留
+    [PASS] S1 close/耗尽后 ctx 已重置
+    [PASS] S1 teardown_request 以 exc=None 恰好执行一次
+           ['teardown_request[exc=None]']
+    [PASS] S1 顺序: 生成器 finally(资源释放) -> teardown_request -> teardown_appcontext -> Response.on_close
+           8<9<10<11
+
+==============================================================================
+S2 边界路径A：/ctx/disconnect 写中途 BrokenPipe（客户端断开），finally 调 close()
+==============================================================================
+  status='200 OK'  produced chunks=2  write_calls=2
+  server_exc=BrokenPipeError: [harness] simulated client disconnect on write
+  close_exc=None
+  ctx after app() return=True  after close=False
+  event trace (前 12 条 + 清理段):
+      gen:enter
+      gen:yield-0
+      gen:yield-1
+      gen:except-GeneratorExit
+      resource.close(ctx-disconnect)
+      gen:finally
+      teardown_request[exc=GeneratorExit]
+      teardown_appcontext[exc=GeneratorExit]
+      Response.call_on_close
+      ...
+      gen:except-GeneratorExit
+      resource.close(ctx-disconnect)
+      teardown_request[exc=GeneratorExit]
+      teardown_appcontext[exc=GeneratorExit]
+      Response.call_on_close
+    [PASS] S2 start_response 仍记录 200（断开发生在头已发出之后）
+           200 OK
+    [PASS] S2 服务器侧观察到 BrokenPipeError
+           BrokenPipeError('[harness] simulated client disconnect on write')
+    [PASS] S2 close() 本身不抛异常（teardown 全部成功）
+           None
+    [PASS] S2 断开后生成器资源被确定性释放
+    [PASS] S2 生成器收到 GeneratorExit
+    [PASS] S2 teardown_request 收到 GeneratorExit
+           ['teardown_request[exc=GeneratorExit]', 'teardown_appcontext[exc=GeneratorExit]']
+    [PASS] S2 teardown_appcontext 收到 GeneratorExit
+    [PASS] S2 close 后 contextvar 已复位
+    [PASS] S2 顺序: GeneratorExit 注入 -> 资源 close -> teardown(GeneratorExit)
+           3<4<6
+
+==============================================================================
+S3 边界路径B：/ctx/boom 生成器产出首块后抛 RuntimeError
+==============================================================================
+  status='200 OK'  chunks=['chunk-0']
+  server_exc=RuntimeError: generator-boom
+  close_exc=None
+  event trace:
+      gen:enter
+      gen:yield-0
+      gen:raise-RuntimeError(generator-boom)
+      resource.close(ctx-boom)
+      gen:finally
+      teardown_request[exc=RuntimeError] generator-boom
+      teardown_appcontext[exc=RuntimeError] generator-boom
+      Response.call_on_close
+    [PASS] S3 状态码仍是 200（start_response 先于迭代，流内异常无法改状态行）
+           200 OK
+    [PASS] S3 迭代侧收到原始 RuntimeError（未被包装）
+           RuntimeError('generator-boom')
+    [PASS] S3 生成器资源在异常展开中释放
+    [PASS] S3 teardown_request 收到流内 RuntimeError
+           ['teardown_request[exc=RuntimeError] generator-boom']
+    [PASS] S3 异常后 close() 幂等无异常
+           None
+
+==============================================================================
+S4 对照路径：/bare/ok 裸生成器（无 stream_with_context）
+==============================================================================
+  status='200 OK'  chunks=['chunk-0', 'chunk-1', 'chunk-2', 'chunk-3', 'chunk-4']
+  ctx after app() return=False  after close=False
+  event trace:
+      teardown_request[exc=None]
+      teardown_appcontext[exc=None]
+      gen:enter
+      gen:request-access=FAIL:RuntimeError
+      gen:yield-0
+      gen:yield-1
+      gen:yield-2
+      gen:yield-3
+      gen:yield-4
+      gen:loop-done
+      resource.close(bare-ok)
+      gen:finally
+    [PASS] S4 app() 返回时请求上下文已完整 pop（teardown 已执行）
+    [PASS] S4 生成器内访问 flask.request 得到 RuntimeError（代理已失效）
+    [PASS] S4 teardown_request(None) 先于生成器任何代码执行
+           td=0 gen=2
+    [PASS] S4 资源仍在生成器 finally 中释放
+    [PASS] S4 teardown 只执行一次且 exc=None
+
+==============================================================================
+S4b 对照路径：/bare/boom 裸生成器流内抛异常（teardown 早已以 None 执行）
+==============================================================================
+  status='200 OK'  chunks=['chunk-0']
+  server_exc=RuntimeError: bare-boom
+  event trace:
+      teardown_request[exc=None]
+      teardown_appcontext[exc=None]
+      gen:enter
+      gen:yield-0
+      gen:raise-RuntimeError(bare-boom)
+      resource.close(bare-boom)
+      gen:finally
+    [PASS] S4b 状态码仍为 200
+           200 OK
+    [PASS] S4b 迭代侧收到 bare-boom
+           RuntimeError('bare-boom')
+    [PASS] S4b 资源释放
+    [PASS] S4b teardown_request 仅以 exc=None 执行一次，流内异常不会回传 teardown
+           ['teardown_request[exc=None]']
+
+==============================================================================
+S5 分发期异常：/dispatch/boom（响应尚未开始，错误处理接管状态码）
+==============================================================================
+  status='500 INTERNAL SERVER ERROR'
+  chunks=[b'<!doctype html>\n<html lang=en>\n<title>500 Internal Server Er']
+  server_exc=None  close_exc=None
+  signals: ['got_request_exception:RuntimeError:dispatch-boom']
+  event trace:
+      signal:got_request_exception[RuntimeError] dispatch-boom
+      teardown_request[exc=RuntimeError] dispatch-boom
+      teardown_appcontext[exc=RuntimeError] dispatch-boom
+    [PASS] S5 分发期异常经 handle_exception 成为 500
+           500 INTERNAL SERVER ERROR
+    [PASS] S5 发送 got_request_exception 信号
+           ['got_request_exception:RuntimeError:dispatch-boom']
+    [PASS] S5 wsgi_app 的 finally 以原始异常调用 teardown_request
+           ['teardown_request[exc=RuntimeError] dispatch-boom']
+    [PASS] S5 500 响应体正常迭代、close 无异常
+           None/None
+
+==============================================================================
+S6 真实 loopback WSGI 服务器：裸 socket 读取首段后断开（真实客户端断开）
+==============================================================================
+  client side exception: None
+  client received 184 bytes; status line: b'HTTP/1.1 200 OK'
+  generator resource released event: True
+  关键服务端事件:
+      gen:yield-0
+      gen:except-GeneratorExit
+      resource.close(sse)
+      gen:finally
+      teardown_request[exc=GeneratorExit]
+      teardown_appcontext[exc=GeneratorExit]
+    [PASS] S6 裸 socket 客户端无异常退出
+           None
+    [PASS] S6 客户端确实收到了响应头/首批数据
+           b'HTTP/1.1 200 OK\r\nServer: Werkzeug/3.1.8 Python/3.12.3\r\nDate: Wed, 02 Dec 2026 16:29:05 GMT\r\nContent-Type: text/html; cha'
+    [PASS] S6 真实服务器在客户端断开后经 close 链释放生成器资源
+    [PASS] S6 真实断开路径中 teardown 收到 GeneratorExit
+           ['teardown_request[exc=GeneratorExit]']
+
+##############################################################################
+ASSERT SUMMARY: 39 passed, 0 failed
+##############################################################################
