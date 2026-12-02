@@ -30,6 +30,11 @@ Unreleased
     of only lower case file extensions. :pr:`6012`
 -   Fix parsing IPv6 with port in ``run`` and the test client. :pr:`6096`
 -   Add ``app.query`` route decorator for the HTTP QUERY method.
+-   A routing redirect such as a trailing slash redirect (``308``) now builds
+    its ``Location`` from the current request. When the app is mounted behind a
+    proxy prefix (``SCRIPT_NAME``), the external scheme, host, prefix and query
+    string are preserved without doubling the prefix or allowing an open
+    redirect.
 
 
 Version 3.1.3

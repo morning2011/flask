@@ -36,6 +36,7 @@ from .globals import g
 from .globals import request
 from .globals import session
 from .helpers import _CollectErrors
+from .helpers import _normalize_routing_redirect
 from .helpers import get_debug_flag
 from .helpers import get_flashed_messages
 from .helpers import get_load_dotenv
@@ -573,19 +574,29 @@ class Flask(App):
         308 status which tells the browser to resend the method and
         body.
 
+        .. versionchanged:: 3.2
+            A :class:`~werkzeug.routing.RequestRedirect` location is rebuilt
+            from the request so that it keeps the external scheme and host,
+            the ``SCRIPT_NAME`` proxy prefix once, and the query string.
+
         .. versionchanged:: 2.1
             Don't intercept 307 and 308 redirects.
 
         :meta private:
         :internal:
         """
+        routing_exception = request.routing_exception
+
+        if isinstance(routing_exception, RequestRedirect):
+            _normalize_routing_redirect(routing_exception, request)
+
         if (
             not self.debug
-            or not isinstance(request.routing_exception, RequestRedirect)
-            or request.routing_exception.code in {307, 308}
+            or not isinstance(routing_exception, RequestRedirect)
+            or routing_exception.code in {307, 308}
             or request.method in {"GET", "HEAD", "OPTIONS"}
         ):
-            raise request.routing_exception  # type: ignore[misc]
+            raise routing_exception  # type: ignore[misc]
 
         from .debughelpers import FormDataRoutingRedirect
 

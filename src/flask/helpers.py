@@ -8,9 +8,12 @@ from datetime import datetime
 from functools import cache
 from functools import update_wrapper
 from types import TracebackType
+from urllib.parse import urlsplit
+from urllib.parse import urlunsplit
 
 import werkzeug.utils
 from werkzeug.exceptions import abort as _wz_abort
+from werkzeug.routing import RequestRedirect
 from werkzeug.utils import redirect as _wz_redirect
 from werkzeug.wrappers import Response as BaseResponse
 
@@ -22,6 +25,7 @@ from .globals import session
 from .signals import message_flashed
 
 if t.TYPE_CHECKING:  # pragma: no cover
+    from .wrappers import Request
     from .wrappers import Response
 
 
@@ -649,6 +653,42 @@ def _split_blueprint_path(name: str) -> list[str]:
         out.extend(_split_blueprint_path(name.rpartition(".")[0]))
 
     return out
+
+
+def _normalize_routing_redirect(
+    exc: RequestRedirect, request: Request
+) -> RequestRedirect:
+    """Rebuild the ``Location`` of a routing redirect (such as a trailing
+    slash redirect) so it is always an absolute URL based on the current
+    request.
+
+    When the app is mounted behind a prefix proxy (``SCRIPT_NAME``), the
+    location must keep the external scheme and host, the ``SCRIPT_NAME``
+    prefix exactly once, and the original query string. Building it from the
+    request instead of trusting the exception's URL prevents a doubled
+    prefix and an open redirect, regardless of how the bound URL adapter
+    constructed the URL.
+
+    :meta private:
+    :internal:
+    """
+    new_url = urlsplit(exc.new_url)
+    script_name = request.environ.get("SCRIPT_NAME") or request.script_root
+    prefix = script_name.rstrip("/")
+    route_path = new_url.path
+
+    # The adapter may already have included the proxy prefix in the path it
+    # built. Strip it once so the prefix is never emitted more than once.
+    if prefix and route_path.startswith(f"{prefix}/"):
+        route_path = route_path[len(prefix) :]
+    elif route_path == prefix:
+        route_path = "/"
+
+    path = f"{prefix}/{route_path.lstrip('/')}" if prefix else route_path
+    query = request.environ.get("QUERY_STRING", "") or new_url.query
+    # ``RequestRedirect.get_response`` builds the response from ``new_url``.
+    exc.new_url = urlunsplit((request.scheme, request.host, path, query, ""))
+    return exc
 
 
 class _CollectErrors:

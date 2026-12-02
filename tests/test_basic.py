@@ -1739,6 +1739,133 @@ def test_routing_redirect_debugging(monkeypatch, app, client):
     assert "canonical URL 'http://localhost/user/'" in str(exc_info.value)
 
 
+class _PrefixMiddleware:
+    """Simulate a proxy that serves the app under ``SCRIPT_NAME``."""
+
+    def __init__(self, wsgi_app, prefix):
+        self.wsgi_app = wsgi_app
+        self.prefix = prefix
+
+    def __call__(self, environ, start_response):
+        full = f"{environ.get('SCRIPT_NAME', '')}{environ.get('PATH_INFO', '')}"
+
+        if full.startswith(self.prefix):
+            environ["SCRIPT_NAME"] = self.prefix
+            environ["PATH_INFO"] = full[len(self.prefix) :]
+
+        return self.wsgi_app(environ, start_response)
+
+
+def test_routing_redirect_keeps_script_name(app, client):
+    # A trailing slash redirect behind a proxy prefix keeps the external
+    # scheme, host, SCRIPT_NAME and query string, without a doubled prefix.
+    app.wsgi_app = _PrefixMiddleware(app.wsgi_app, "/proxy")
+
+    @app.route("/foo/")
+    def foo():
+        return "foo"
+
+    rv = client.get("https://example.com/proxy/foo?x=1&y=2")
+    assert rv.status_code == 308
+    assert rv.headers["Location"] == "https://example.com/proxy/foo/?x=1&y=2"
+
+    # the host port is preserved
+    rv = client.get("http://example.com:8080/proxy/foo")
+    assert rv.headers["Location"] == "http://example.com:8080/proxy/foo/"
+
+    # the redirect can be followed through the proxy prefix
+    rv = client.get("http://example.com/proxy/foo?x=1", follow_redirects=True)
+    assert rv.status_code == 200
+    assert rv.data == b"foo"
+
+
+def test_routing_redirect_keeps_script_name_post(app, client):
+    # A 308 preserves the method and body behind a proxy prefix.
+    app.wsgi_app = _PrefixMiddleware(app.wsgi_app, "/proxy")
+
+    @app.route("/foo/", methods=["GET", "POST"])
+    def foo():
+        return flask.request.form["status"]
+
+    rv = client.post("http://example.com/proxy/foo", data={"status": "ok"})
+    assert rv.status_code == 308
+    assert rv.headers["Location"] == "http://example.com/proxy/foo/"
+
+    rv = client.post(
+        "http://example.com/proxy/foo",
+        data={"status": "ok"},
+        follow_redirects=True,
+    )
+    assert rv.data == b"ok"
+
+
+def test_routing_redirect_script_name_variants(app, client):
+    app.wsgi_app = _PrefixMiddleware(app.wsgi_app, "/a/b")
+
+    @app.route("/foo/")
+    def foo():
+        return "foo"
+
+    rv = client.get("http://example.com/a/b/foo")
+    assert rv.status_code == 308
+    assert rv.headers["Location"] == "http://example.com/a/b/foo/"
+
+    # no query string means no trailing '?'
+    assert "?" not in rv.headers["Location"]
+
+
+def test_routing_redirect_without_script_name(app, client):
+    # Without a proxy prefix, behavior is the same absolute redirect.
+    @app.route("/foo/")
+    def foo():
+        return "foo"
+
+    rv = client.get("http://example.com/foo?z=3")
+    assert rv.status_code == 308
+    assert rv.headers["Location"] == "http://example.com/foo/?z=3"
+
+
+def test_routing_redirect_script_name_debug(monkeypatch, app, client):
+    # In debug mode the FormDataRoutingRedirect message uses the correct
+    # external URL including the proxy prefix.
+    app.debug = True
+    app.wsgi_app = _PrefixMiddleware(app.wsgi_app, "/proxy")
+
+    @app.route("/foo/", methods=["GET", "POST"])
+    def foo():
+        return flask.request.form["status"]
+
+    monkeypatch.setattr(RequestRedirect, "code", 301)
+
+    with client, pytest.raises(AssertionError) as exc_info:
+        client.post("http://example.com/proxy/foo", data={"status": "x"})
+
+    message = str(exc_info.value)
+    assert "canonical URL 'http://example.com/proxy/foo/'" in message
+    assert "/proxy/proxy" not in message
+
+
+def test_routing_redirect_resists_open_redirect(app):
+    # Scheme, host, prefix and query come from the request, so a poisoned
+    # redirect URL cannot point the Location at another host.
+    from flask.helpers import _normalize_routing_redirect
+
+    @app.route("/foo/")
+    def foo():
+        return "foo"
+
+    with app.test_request_context(
+        "/foo?x=1", base_url="https://safe.example.com/proxy"
+    ):
+        exc = RequestRedirect("http://evil.attacker.test/bar?steal=1")
+        _normalize_routing_redirect(exc, flask.request)
+        assert exc.new_url == "https://safe.example.com/proxy/bar?x=1"
+
+        # normalization is idempotent and never doubles the prefix
+        _normalize_routing_redirect(exc, flask.request)
+        assert exc.new_url == "https://safe.example.com/proxy/bar?x=1"
+
+
 def test_route_decorator_custom_endpoint(app, client):
     app.debug = True
 

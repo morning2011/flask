@@ -7,10 +7,12 @@ from types import TracebackType
 
 from werkzeug.exceptions import HTTPException
 from werkzeug.routing import MapAdapter
+from werkzeug.routing import RequestRedirect
 
 from . import typing as ft
 from .globals import _cv_app
 from .helpers import _CollectErrors
+from .helpers import _normalize_routing_redirect
 from .signals import appcontext_popped
 from .signals import appcontext_pushed
 
@@ -409,6 +411,12 @@ class AppContext:
         try:
             result = self.url_adapter.match(return_rule=True)  # type: ignore[union-attr]
         except HTTPException as e:
+            if isinstance(e, RequestRedirect):
+                # Make the redirect location absolute against the external
+                # request, preserving the SCRIPT_NAME prefix and query string
+                # without doubling the prefix or allowing an open redirect.
+                _normalize_routing_redirect(e, self.request)
+
             self._request.routing_exception = e  # type: ignore[union-attr]
         else:
             self._request.url_rule, self._request.view_args = result  # type: ignore[union-attr]
