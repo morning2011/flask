@@ -1180,6 +1180,15 @@ class Flask(App):
         method is called. If that returns a string, that is returned,
         otherwise a :exc:`~werkzeug.routing.BuildError` is raised.
 
+        If a custom converter's ``to_url`` method raises a
+        ``ValueError`` (including Werkzeug's ``ValidationError``) to
+        reject a value, that is treated as a build failure as well, and
+        is converted to a :exc:`~werkzeug.routing.BuildError` with the
+        original error as its cause. This makes parameter validation
+        consistent for all routes, whether they are registered directly
+        on the app or through nested blueprints, and regardless of
+        subdomain matching.
+
         :param endpoint: The endpoint name associated with the URL to
             generate. If this starts with a ``.``, the current blueprint
             name (if any) will be used.
@@ -1195,6 +1204,12 @@ class Flask(App):
         :param values: Values to use for the variable parts of the URL
             rule. Unknown keys are appended as query string arguments,
             like ``?a=b&c=d``.
+
+        .. versionchanged:: 3.2
+            A ``ValueError`` raised by a custom converter's ``to_url``
+            method is converted to a ``BuildError`` and passed to
+            :meth:`handle_url_build_error`, instead of propagating
+            uncaught.
 
         .. versionadded:: 2.2
             Moved from ``flask.url_for``, which calls this method.
@@ -1257,6 +1272,20 @@ class Flask(App):
                 _anchor=_anchor, _method=_method, _scheme=_scheme, _external=_external
             )
             return self.handle_url_build_error(error, endpoint, values)
+        except ValueError as error:
+            # A custom converter's ``to_url`` rejected a value by raising
+            # ``ValueError`` (Werkzeug's ``ValidationError`` is a
+            # subclass). Normalize this to ``BuildError`` so that
+            # parameter validation failures follow the same handling path
+            # as any other build failure, regardless of blueprint nesting
+            # or subdomain matching. Other exceptions, such as
+            # cancellation, are not intercepted.
+            build_error = BuildError(endpoint, values, _method, url_adapter)
+            build_error.__cause__ = error
+            values.update(
+                _anchor=_anchor, _method=_method, _scheme=_scheme, _external=_external
+            )
+            return self.handle_url_build_error(build_error, endpoint, values)
 
         if _anchor is not None:
             _anchor = _url_quote(_anchor, safe="%!#$&'()*+,/:;=?@")

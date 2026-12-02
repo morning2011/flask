@@ -987,6 +987,11 @@ class App(Scaffold):
         a value, it will be returned by ``url_for``, otherwise the error
         will be re-raised.
 
+        This is also called if a custom converter's ``to_url`` method
+        rejected a value by raising ``ValueError``. In that case the
+        passed ``error`` is a ``BuildError`` whose ``__cause__`` is the
+        original error.
+
         Each function in :attr:`url_build_error_handlers` is called with
         ``error``, ``endpoint`` and ``values``. If a function returns
         ``None`` or raises a ``BuildError``, it is skipped. Otherwise,
@@ -995,6 +1000,9 @@ class App(Scaffold):
         :param error: The active ``BuildError`` being handled.
         :param endpoint: The endpoint being built.
         :param values: The keyword arguments passed to ``url_for``.
+
+        .. versionchanged:: 3.2
+            Called for converter ``to_url`` validation failures as well.
         """
         for handler in self.url_build_error_handlers:
             try:

@@ -228,6 +228,12 @@ def url_for(
         Unknown keys are appended as query string arguments, like
         ``?a=b&c=d``.
 
+    .. versionchanged:: 3.2
+        A ``ValueError`` raised by a custom converter's ``to_url`` method
+        is treated as a build failure, converted to a
+        ``BuildError`` passed to ``app.handle_url_build_error``, instead
+        of propagating uncaught.
+
     .. versionchanged:: 2.2
         Calls ``current_app.url_for``, allowing an app to override the
         behavior.

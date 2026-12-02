@@ -1113,3 +1113,131 @@ def test_blueprint_renaming(app, client) -> None:
     assert client.get("/b/a/").data == b"alt.sub.index2"
     assert client.get("/a/error").data == b"Error"
     assert client.get("/b/error").data == b"Error"
+
+
+def test_nested_blueprint_converter_relative_url_for(app, client) -> None:
+    """A relative endpoint in a nested blueprint resolves against the
+    full dotted blueprint path, and custom converter values are encoded
+    the same as for routes registered directly on the app.
+    """
+    from werkzeug.routing import BaseConverter
+
+    class ListConverter(BaseConverter):
+        def to_python(self, value):
+            return value.split(",")
+
+        def to_url(self, values):
+            base_to_url = super().to_url
+            return ",".join(base_to_url(value) for value in values)
+
+    app.url_map.converters["list"] = ListConverter
+
+    parent = flask.Blueprint("parent", __name__, url_prefix="/parent")
+    child = flask.Blueprint("child", __name__, url_prefix="/child")
+
+    @child.route("/<list:args>")
+    def index(args):
+        return flask.url_for(".index", args=args)
+
+    parent.register_blueprint(child)
+    app.register_blueprint(parent)
+
+    assert client.get("/parent/child/1,2,3").data == b"/parent/child/1,2,3"
+
+    with app.test_request_context():
+        assert (
+            flask.url_for("parent.child.index", args=[4, 5, 6])
+            == "/parent/child/4,5,6"
+        )
+
+
+def test_nested_blueprint_converter_build_error(app, client) -> None:
+    """A custom converter rejecting a value during URL building raises
+    ``BuildError`` consistently, whether the route is registered on the
+    app or through nested blueprints.
+    """
+    from werkzeug.routing import BaseConverter
+    from werkzeug.routing import BuildError
+
+    class RejectingConverter(BaseConverter):
+        def to_url(self, value):
+            if value == "bad":
+                raise ValueError("rejected value")
+            return super().to_url(value)
+
+    app.url_map.converters["rej"] = RejectingConverter
+
+    parent = flask.Blueprint("parent", __name__, url_prefix="/parent")
+    child = flask.Blueprint("child", __name__, url_prefix="/child")
+
+    @child.route("/<rej:value>")
+    def index(value):
+        return value
+
+    parent.register_blueprint(child)
+    app.register_blueprint(parent)
+
+    @app.route("/<rej:value>")
+    def app_index(value):
+        return value
+
+    with app.test_request_context():
+        assert flask.url_for("parent.child.index", value="good") == "/parent/child/good"
+        assert flask.url_for("app_index", value="good") == "/good"
+
+        with pytest.raises(BuildError):
+            flask.url_for("parent.child.index", value="bad")
+
+        with pytest.raises(BuildError):
+            flask.url_for("app_index", value="bad")
+
+
+def test_nested_blueprint_converter_subdomain_url_for(app, client) -> None:
+    """With subdomain matching, building a URL for a nested blueprint
+    route with a custom converter produces an absolute URL for a
+    different subdomain, and converter validation failures are still
+    ``BuildError``.
+    """
+    from werkzeug.routing import BaseConverter
+    from werkzeug.routing import BuildError
+
+    app.subdomain_matching = True
+    app.config["SERVER_NAME"] = "example.test"
+
+    class RejectingConverter(BaseConverter):
+        def to_url(self, value):
+            if value == "bad":
+                raise ValueError("rejected value")
+            return super().to_url(value)
+
+    app.url_map.converters["rej"] = RejectingConverter
+
+    parent = flask.Blueprint("parent", __name__, url_prefix="/parent")
+    child = flask.Blueprint("child", __name__, subdomain="api")
+
+    @child.route("/<rej:value>")
+    def index(value):
+        return value
+
+    parent.register_blueprint(child, url_prefix="/child")
+    app.register_blueprint(parent, subdomain="parent")
+
+    with app.test_request_context("/", base_url="http://example.test"):
+        # Building for a different subdomain produces an absolute URL.
+        assert (
+            flask.url_for("parent.child.index", value="good")
+            == "http://api.parent.example.test/parent/child/good"
+        )
+
+        with pytest.raises(BuildError):
+            flask.url_for("parent.child.index", value="bad")
+
+    # The same build works outside a request, with SERVER_NAME set.
+    with app.app_context():
+        assert (
+            flask.url_for("parent.child.index", value="good")
+            == "http://api.parent.example.test/parent/child/good"
+        )
+
+        with pytest.raises(BuildError):
+            flask.url_for("parent.child.index", value="bad")
